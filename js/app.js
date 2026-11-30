@@ -4,7 +4,9 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const SC = window.SokinScenes, AU = window.SokinAudio, MU = window.SokinMusic, I = window.SokinI18n;
+  const SC = window.SokinScenes, AU = window.SokinAudio, MU = window.SokinMusic, I = window.SokinI18n, LIB = window.SokinLib, SP = window.SokinSpotify;
+  const SND = Object.fromEntries(LIB.sounds.map((x) => [x.id, x]));
+  const VID = Object.fromEntries(LIB.videos.map((x) => [x.id, x]));
   const t = I.t;
   const KEY = 'sokin:v1';
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -14,7 +16,8 @@
   const ACCENTS = ['#ffb38a', '#7fe0c2', '#8ccaff', '#c9b0ff', '#ff9ab3', '#ffe08a', '#eeeeee'];
   const SAFE_EMBED = /^https:\/\/(open\.spotify\.com\/embed\/|www\.youtube\.com\/embed\/|music\.yandex\.[a-z.]+\/iframe)/;
   const MIXES = [
-    { rain: 65, thunder: 40 }, { waves: 65, wind: 30, birds: 22 }, { fire: 70, wind: 25 }, { birds: 55, stream: 45, wind: 18 }, { brown: 55 }
+    { 'light-rain': 60, thunder: 35, 'rain-on-window': 35 }, { waves: 65, wind: 25, birds: 20 }, { campfire: 70, crickets: 30, 'wind-in-trees': 20 },
+    { birds: 50, river: 45, 'wind-in-trees': 25 }, { brown: 55 }, { cafe: 55, 'light-rain': 30 }, { library: 50, keyboard: 25, clock: 15 }
   ];
   const MPRE = [
     { name: 'Lofi Girl — lofi hip hop radio', url: 'https://www.youtube.com/watch?v=jfKfPfyJRdk' },
@@ -23,19 +26,21 @@
     { name: 'Deep Focus', url: 'https://open.spotify.com/playlist/37i9dQZF1DWZeKCadgRdKQ' },
     { name: 'Peaceful Piano', url: 'https://open.spotify.com/playlist/37i9dQZF1DX4sWSpwq3LiO' }
   ];
-  const YTBG = ['https://www.youtube.com/watch?v=jfKfPfyJRdk', 'https://www.youtube.com/watch?v=4xDzrJKXOOY'];
+  const DEFVID = 'YNuP7Fu7DXk';
+  const ytUrl = (id) => 'https://www.youtube.com/watch?v=' + id;
+  const ytIdOf = (u) => { const r = MU.parse(u); return r && !r.err && r.provider === 'youtube' ? r.ytId : null; };
 
   const DEF = {
     lang: '', name: '', h24: true, accent: ACCENTS[0],
     dur: { focus: 25, short: 5, long: 15 }, longEvery: 4, autoBreak: true, autoFocus: false,
     bell: 'bell', bellVol: 70, notify: false, goal: 4,
     dim: 22, blur: 0, anim: !reduce, showQuote: true, autoHide: true,
-    bg: { type: 'scene', id: 'rain', yt: '', url: '', file: '' },
-    snd: { master: 80, vols: { rain: 60, thunder: 45, wind: 40, waves: 55, fire: 55, birds: 45, stream: 50, brown: 50, white: 30 }, on: [] },
+    bg: { type: 'yt', id: 'rain', yt: ytUrl(DEFVID), lib: DEFVID, url: '', file: '' },
+    snd: { master: 80, space: 0, vols: Object.fromEntries(LIB.sounds.map((x) => [x.id, x.file ? 50 : 40])), on: [] },
     music: { cur: null, saved: [], min: false },
     tasks: [], active: null, est: 1,
     notes: '',
-    log: [], done: [],
+    log: [], done: [], favs: [], updatedAt: 0,
     timer: { mode: 'focus', left: 1500, endAt: null, running: false, count: 0 },
     qi: -1, qd: ''
   };
@@ -55,6 +60,11 @@
   function load() {
     let raw = null;
     try { raw = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+    if (raw && raw.snd) { // v1 used synthesised sounds with other ids
+      const mv = (id) => LIB.legacy[id] || id;
+      if (Array.isArray(raw.snd.on)) raw.snd.on = [...new Set(raw.snd.on.map(mv))].filter((id) => SND[id]);
+      if (raw.snd.vols && typeof raw.snd.vols === 'object') { const v = {}; for (const [k, x] of Object.entries(raw.snd.vols)) if (SND[mv(k)]) v[mv(k)] = x; raw.snd.vols = v; }
+    }
     const s = merge(clone(DEF), raw);
     s.lang = I.set(s.lang || I.detect());
     if (!raw) {
@@ -68,7 +78,8 @@
   const T = S.timer;
   let svT;
   const saveNow = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
-  const save = () => { clearTimeout(svT); svT = setTimeout(saveNow, 250); };
+  let me = null, applying = false, pushT = null;
+  const save = () => { clearTimeout(svT); svT = setTimeout(saveNow, 250); if (me && !applying) { clearTimeout(pushT); pushT = setTimeout(pushNow, 1500); } };
   addEventListener('pagehide', saveNow);
 
   function idb() { return new Promise((res, rej) => { const r = indexedDB.open('sokin', 1); r.onupgradeneeded = () => r.result.createObjectStore('files'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
@@ -146,21 +157,57 @@
   const cv = $('#scene'), bgImg = $('#bgImg'), bgVid = $('#bgVid'), bgYt = $('#bgYt');
   let objUrl = null;
   function showBg(el) { for (const x of [cv, bgImg, bgVid, bgYt]) x.hidden = x !== el; }
+  // YouTube background through the IFrame API, so we can loop, mute/unmute and catch "embedding disabled" errors.
+  let ytP = null, ytApi = null, ytCur = '';
+  function ytReady() {
+    if (ytApi) return ytApi;
+    ytApi = new Promise((res, rej) => {
+      if (window.YT && window.YT.Player) return res(window.YT);
+      const prev = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => { if (prev) prev(); res(window.YT); };
+      const sc = document.createElement('script'); sc.src = 'https://www.youtube.com/iframe_api'; sc.async = true;
+      sc.onerror = () => { ytApi = null; rej(new Error('yt')); };
+      document.head.append(sc);
+    });
+    return ytApi;
+  }
+  function ytVol(gesture) {
+    if (!ytP || !ytP.setVolume) return;
+    const v = S.snd.space;
+    try {
+      if (v > 0 && (gesture || (navigator.userActivation && navigator.userActivation.hasBeenActive))) { ytP.setVolume(v); ytP.unMute(); }
+      else ytP.mute();
+    } catch (e) {}
+  }
+  function ytStop() { ytCur = ''; if (ytP) { try { ytP.destroy(); } catch (e) {} ytP = null; } bgYt.replaceChildren(); bgYt.classList.remove('on'); }
+  function ytFail() { ytStop(); S.bg = { ...S.bg, type: 'scene' }; save(); applyBg(); toast(t('t.bgFail')); if (cur === 'scenes') renderPanel(); }
+  async function mountYt(id) {
+    if (ytCur === id && ytP) return;
+    ytStop(); ytCur = id;
+    bgYt.style.backgroundImage = `url("https://i.ytimg.com/vi/${id}/hqdefault.jpg")`;
+    let YT; try { YT = await ytReady(); } catch (e) { if (ytCur === id) ytFail(); return; }
+    if (ytCur !== id) return;
+    const host = document.createElement('div'); bgYt.replaceChildren(host);
+    ytP = new YT.Player(host, {
+      videoId: id, width: '100%', height: '100%',
+      playerVars: { autoplay: 1, mute: 1, controls: 0, loop: 1, playlist: id, playsinline: 1, rel: 0, iv_load_policy: 3, disablekb: 1, fs: 0, cc_load_policy: 0, origin: location.origin },
+      events: {
+        onReady: (e) => { if (ytCur !== id) return; const f = e.target.getIframe && e.target.getIframe(); if (f) { f.tabIndex = -1; f.title = 'YouTube'; } e.target.mute(); e.target.playVideo(); ytVol(); },
+        onStateChange: (e) => { if (ytCur !== id) return; if (e.data === 1) bgYt.classList.add('on'); if (e.data === 0) e.target.playVideo(); },
+        onError: () => { if (ytCur === id) ytFail(); }
+      }
+    });
+  }
   async function applyBg() {
     const b = S.bg;
-    if (b.type !== 'yt') { bgYt.replaceChildren(); bgYt.dataset.src = ''; }
+    if (b.type !== 'yt') ytStop();
     if (b.type !== 'file') { bgVid.pause(); bgVid.removeAttribute('src'); bgVid.load(); }
     if (b.type === 'scene') { showBg(cv); SC.set(b.id); SC.animate(S.anim); return; }
     SC.stop();
     if (b.type === 'yt') {
-      const src = MU.youtubeBg(b.yt);
-      if (!src) { b.type = 'scene'; return applyBg(); }
-      showBg(bgYt);
-      if (bgYt.dataset.src !== src) {
-        const f = document.createElement('iframe');
-        f.src = src; f.allow = 'autoplay; encrypted-media'; f.tabIndex = -1; f.title = 'YouTube';
-        bgYt.replaceChildren(f); bgYt.dataset.src = src;
-      }
+      const id = ytIdOf(b.yt);
+      if (!id) { b.type = 'scene'; return applyBg(); }
+      showBg(bgYt); mountYt(id);
       return;
     }
     if (b.type === 'url') { showBg(bgImg); bgImg.onerror = () => toast(t('t.imgFail')); bgImg.src = b.url; return; }
@@ -303,20 +350,20 @@
   // ---------- drawer ----------
   let cur = null;
   const drawer = $('#drawer'), dBody = $('#dBody');
-  const PANELS = { tasks: panelTasks, sounds: panelSounds, music: panelMusic, scenes: panelScenes, stats: panelStats, notes: panelNotes, settings: panelSettings };
+  const PANELS = { account: panelAccount, tasks: panelTasks, sounds: panelSounds, music: panelMusic, scenes: panelScenes, stats: panelStats, notes: panelNotes, settings: panelSettings };
   function openPanel(p) {
     if (cur === p) return closePanel();
     cur = p; $('#dTitle').textContent = t('panel.' + p);
     renderPanel(); dBody.scrollTop = 0;
     drawer.classList.add('open'); drawer.setAttribute('aria-hidden', 'false'); document.body.classList.add('dopen');
     $$('.dock button').forEach((b) => { const on = b.dataset.panel === p; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-    $('#btnSettings').classList.toggle('on', p === 'settings');
+    $('#btnSettings').classList.toggle('on', p === 'settings'); $('#btnAcct').classList.toggle('on', p === 'account');
     poke();
   }
   function closePanel() {
     if (!cur) return;
     const ae = document.activeElement; if (ae && ae.closest && ae.closest('.dock,.drawer')) ae.blur();
-    cur = null; drawer.classList.remove('open'); drawer.setAttribute('aria-hidden', 'true'); document.body.classList.remove('dopen'); $('#btnSettings').classList.remove('on');
+    cur = null; drawer.classList.remove('open'); drawer.setAttribute('aria-hidden', 'true'); document.body.classList.remove('dopen'); $('#btnSettings').classList.remove('on'); $('#btnAcct').classList.remove('on');
     $$('.dock button').forEach((b) => { b.classList.remove('on'); b.setAttribute('aria-pressed', false); }); poke();
   }
   function renderPanel() { if (cur) { const y = dBody.scrollTop; dBody.innerHTML = ''; PANELS[cur](dBody); dBody.scrollTop = y; } }
@@ -392,22 +439,34 @@
     else { S.snd.on = S.snd.on.filter((x) => x !== id); AU.off(id); }
     save(); syncSoundDot();
   }
+  AU.setCatalog(LIB.sounds);
+  AU.onState((id, st) => {
+    const tile = dBody.querySelector(`.stile[data-id="${id}"]`);
+    if (tile) tile.classList.toggle('ld', st === 'loading');
+    if (st === 'error') { S.snd.on = S.snd.on.filter((x) => x !== id); save(); syncSoundDot(); if (tile) tile.classList.remove('on'); toast(t('t.sndFail')); }
+  });
+  const spaceRow = () => S.bg.type === 'yt' ? `<div class="row"><span class="lbl" style="flex:none;width:150px">${esc(t('snd.space'))}</span><input type="range" class="spaceVol" min="0" max="100" value="${S.snd.space}" aria-label="${esc(t('snd.space'))}"></div>` : '';
+  function wireSpace(el) {
+    $$('.spaceVol', el).forEach((r) => { setP(r); r.oninput = () => { S.snd.space = +r.value; setP(r); ytVol(true); save(); }; });
+  }
   function panelSounds(el) {
+    const tile = (x) => { const n = t('sound.' + x.id), on = S.snd.on.includes(x.id); return `
+        <div class="stile${on ? ' on' : ''}" data-id="${x.id}">
+          <button class="tog" type="button" aria-pressed="${on}"><svg><use href="#i-${x.icon}"/></svg><span>${esc(n)}</span></button>
+          <input type="range" min="0" max="100" value="${S.snd.vols[x.id]}" aria-label="${esc(t('snd.vol', { n }))}">
+        </div>`; };
     el.innerHTML = `
-      <div class="sec"><div class="row"><span class="lbl" style="flex:none;width:120px">${esc(t('snd.master'))}</span><input type="range" id="masterVol" min="0" max="100" value="${S.snd.master}" aria-label="${esc(t('snd.master'))}"></div></div>
+      <div class="sec"><div class="row"><span class="lbl" style="flex:none;width:150px">${esc(t('snd.master'))}</span><input type="range" id="masterVol" min="0" max="100" value="${S.snd.master}" aria-label="${esc(t('snd.master'))}"></div>${spaceRow()}</div>
       <div class="sec"><h3>${esc(t('snd.mixes'))}</h3><div class="chips">${MIXES.map((m, i) => `<button type="button" class="chip" data-mix="${i}">${esc(t('mix.' + i))}</button>`).join('')}<button type="button" class="chip" data-mix="off">${esc(t('snd.allOff'))}</button></div></div>
-      <div class="sec"><h3>${esc(t('snd.title'))}</h3><div class="sgrid">${AU.list.map((s) => { const n = t('sound.' + s.id), on = S.snd.on.includes(s.id); return `
-        <div class="stile${on ? ' on' : ''}" data-id="${s.id}">
-          <button class="tog" type="button" aria-pressed="${on}"><svg><use href="#i-${s.icon}"/></svg><span>${esc(n)}</span></button>
-          <input type="range" min="0" max="100" value="${S.snd.vols[s.id]}" aria-label="${esc(t('snd.vol', { n }))}">
-        </div>`; }).join('')}</div></div>
+      ${LIB.soundCats.map((c) => `<div class="sec"><h3>${esc(t('scat.' + c))}</h3><div class="sgrid">${LIB.sounds.filter((x) => x.cat === c).map(tile).join('')}</div>${c === 'focus' ? `<p class="hint" style="margin-top:8px">${esc(t('snd.binaural'))}</p>` : ''}</div>`).join('')}
       <p class="hint">${esc(t('snd.hint'))}</p>`;
     const mv = $('#masterVol', el); setP(mv);
     mv.oninput = () => { S.snd.master = +mv.value; AU.setMaster(S.snd.master); setP(mv); save(); };
-    $$('.stile', el).forEach((tile) => {
-      const id = tile.dataset.id, r = tile.querySelector('input'); setP(r);
-      tile.querySelector('.tog').onclick = () => { const on = !S.snd.on.includes(id); sndSet(id, on); tile.classList.toggle('on', on); tile.querySelector('.tog').setAttribute('aria-pressed', on); };
-      r.oninput = () => { S.snd.vols[id] = +r.value; setP(r); if (S.snd.on.includes(id)) AU.setVol(id, +r.value); else { sndSet(id, true); tile.classList.add('on'); } save(); };
+    wireSpace(el);
+    $$('.stile', el).forEach((tl) => {
+      const id = tl.dataset.id, r = tl.querySelector('input'); setP(r);
+      tl.querySelector('.tog').onclick = () => { const on = !S.snd.on.includes(id); sndSet(id, on); tl.classList.toggle('on', on); tl.querySelector('.tog').setAttribute('aria-pressed', on); };
+      r.oninput = () => { S.snd.vols[id] = +r.value; setP(r); if (S.snd.on.includes(id)) AU.setVol(id, +r.value); else { sndSet(id, true); tl.classList.add('on'); } save(); };
     });
     $$('[data-mix]', el).forEach((b) => b.onclick = () => {
       AU.unlock(); const k = b.dataset.mix;
@@ -457,10 +516,12 @@
         <div class="err" id="musErr" role="alert"></div>
         <p class="hint" style="margin-top:2px">${t('mus.hintHtml')}</p>
       </div>
+      ${musicAccounts()}
       ${c ? `<div class="sec"><h3>${esc(t('mus.now'))}</h3><form class="addtask" id="saveForm"><input class="inp" id="saveName" value="${esc(c.name || (cr && !cr.err ? musicLabel(cr) : ''))}" maxlength="60" aria-label="${esc(t('mus.name'))}"><button class="btn ghost" type="submit"><svg><use href="#i-bookmark"/></svg>${esc(t('mus.save'))}</button></form></div>` : ''}
       <div class="sec"><h3>${esc(t('mus.saved'))}</h3>${S.music.saved.length ? `<ul class="mlist">${S.music.saved.map((m, i) => row(m, i, true)).join('')}</ul>` : `<p class="hint" style="margin:0">${esc(t('mus.savedEmpty'))}</p>`}</div>
       <div class="sec"><h3>${esc(t('mus.presets'))}</h3><ul class="mlist">${MPRE.map((m, i) => row(m, i, false)).join('')}</ul></div>
       <p class="hint">${t('mus.footHtml')}</p>`;
+    wireMusicAccounts(el);
     $('#musForm', el).onsubmit = (e) => { e.preventDefault(); const err = playUrl($('#musIn').value); $('#musErr').textContent = err || ''; if (!err) renderPanel(); };
     const sf = $('#saveForm', el);
     if (sf) sf.onsubmit = (e) => {
@@ -469,8 +530,9 @@
       S.music.saved.unshift({ name, url: S.music.cur.url }); S.music.cur.name = name; save(); mountPlayer(); renderPanel(); toast(t('t.saved'));
     };
     el.onclick = (e) => {
-      const p = e.target.closest('[data-p]'), s = e.target.closest('[data-s]'), d = e.target.closest('[data-del]');
-      if (p) { const m = MPRE[+p.dataset.p]; playUrl(m.url, m.name); renderPanel(); }
+      const p = e.target.closest('[data-p]'), s = e.target.closest('[data-s]'), d = e.target.closest('[data-del]'), a = e.target.closest('[data-acc-url]');
+      if (a) { playUrl(a.dataset.accUrl, a.dataset.accName); renderPanel(); }
+      else if (p) { const m = MPRE[+p.dataset.p]; playUrl(m.url, m.name); renderPanel(); }
       else if (s) { const m = S.music.saved[+s.dataset.s]; playUrl(m.url, m.name); renderPanel(); }
       else if (d) { const i = +d.dataset.del, m = S.music.saved.splice(i, 1)[0]; save(); renderPanel(); toast(t('t.deleted'), t('undo'), () => { S.music.saved.splice(i, 0, m); save(); if (cur === 'music') renderPanel(); }); }
     };
@@ -478,40 +540,71 @@
 
   // scenes
   const thumbs = {};
-  let bgTab = null;
+  let bgTab = null, vcat = 'all', vq = '';
+  function setVideo(id, url) {
+    S.bg = { ...S.bg, type: 'yt', yt: url || ytUrl(id), lib: url ? '' : id }; save(); applyBg();
+  }
   function panelScenes(el) {
-    if (!bgTab) bgTab = S.bg.type === 'yt' ? 'yt' : (S.bg.type === 'scene' ? 'scene' : 'own');
+    if (!bgTab) bgTab = S.bg.type === 'yt' ? (S.bg.lib ? 'lib' : 'yt') : (S.bg.type === 'scene' ? 'scene' : 'own');
     const tab = (id, k) => `<button type="button" class="chip${bgTab === id ? ' on' : ''}" data-tab="${id}" aria-pressed="${bgTab === id}">${esc(t(k))}</button>`;
     el.innerHTML = `
-      <div class="sec"><div class="chips" id="bgTabs">${tab('scene', 'bg.anim')}${tab('yt', 'bg.yt')}${tab('own', 'bg.own')}</div></div>
+      <div class="sec"><div class="chips" id="bgTabs">${tab('lib', 'bg.lib')}${tab('scene', 'bg.anim')}${tab('yt', 'bg.yt')}${tab('own', 'bg.own')}</div></div>
       <div id="bgPane"></div>
       <div class="sec"><h3>${esc(t('bg.look'))}</h3>
-        <div class="row"><span class="lbl" style="flex:none;width:140px">${esc(t('bg.dim'))}</span><input type="range" id="dimR" min="0" max="80" value="${S.dim}" aria-label="${esc(t('bg.dim'))}"></div>
-        <div class="row"><span class="lbl" style="flex:none;width:140px">${esc(t('bg.blur'))}</span><input type="range" id="blurR" min="0" max="24" value="${S.blur}" aria-label="${esc(t('bg.blur'))}"></div>
+        <div class="row"><span class="lbl" style="flex:none;width:150px">${esc(t('bg.dim'))}</span><input type="range" id="dimR" min="0" max="80" value="${S.dim}" aria-label="${esc(t('bg.dim'))}"></div>
+        <div class="row"><span class="lbl" style="flex:none;width:150px">${esc(t('bg.blur'))}</span><input type="range" id="blurR" min="0" max="24" value="${S.blur}" aria-label="${esc(t('bg.blur'))}"></div>
+        ${spaceRow()}
         <div class="row sp"><span class="lbl">${esc(t('bg.animate'))}</span><label class="sw"><input type="checkbox" id="animC" ${S.anim ? 'checked' : ''} aria-label="${esc(t('bg.animate'))}"><i></i></label></div>
       </div>`;
     $$('#bgTabs .chip', el).forEach((b) => b.onclick = () => { bgTab = b.dataset.tab; renderPanel(); });
     const dimR = $('#dimR', el), blurR = $('#blurR', el); setP(dimR); setP(blurR);
     dimR.oninput = () => { S.dim = +dimR.value; setP(dimR); applyLook(); save(); };
     blurR.oninput = () => { S.blur = +blurR.value; setP(blurR); applyLook(); save(); };
+    wireSpace(el);
     $('#animC', el).onchange = (e) => { S.anim = e.target.checked; SC.animate(S.anim); save(); };
     const pane = $('#bgPane', el);
-    if (bgTab === 'scene') {
-      pane.innerHTML = `<div class="sec"><div class="scgrid">${SC.list.map((s) => { const on = S.bg.type === 'scene' && S.bg.id === s.id; return `<button type="button" class="sc${on ? ' on' : ''}" data-sc="${s.id}" aria-pressed="${on}">${thumbs[s.id] ? `<img alt="" src="${thumbs[s.id]}">` : '<canvas></canvas>'}<span>${esc(t('scene.' + s.id))}</span></button>`; }).join('')}</div>
+    if (bgTab === 'lib') {
+      const cats = ['all', 'fav', ...LIB.videoCats];
+      pane.innerHTML = `<div class="sec">
+        <label class="vsearch"><svg><use href="#i-search"/></svg><input class="inp" id="vq" type="search" placeholder="${esc(t('bg.search'))}" value="${esc(vq)}" autocomplete="off" aria-label="${esc(t('bg.search'))}"></label>
+        <div class="chips vcats">${cats.map((c) => `<button type="button" class="chip${vcat === c ? ' on' : ''}" data-vc="${c}" aria-pressed="${vcat === c}">${c === 'fav' ? '<svg><use href="#i-heart"/></svg>' : ''}${esc(c === 'all' ? t('bg.all') : c === 'fav' ? t('bg.favs') : t('vcat.' + c))}</button>`).join('')}</div>
+        <div class="vgrid" id="vgrid"></div>
+        <p class="hint">${esc(t('bg.libHint'))}</p></div>`;
+      const draw = () => {
+        const q = vq.trim().toLowerCase(), curId = S.bg.type === 'yt' ? ytIdOf(S.bg.yt) : null;
+        const list = LIB.videos.filter((v) => (vcat === 'all' || (vcat === 'fav' ? S.favs.includes(v.id) : v.cat === vcat)) &&
+          (!q || v.name.toLowerCase().includes(q) || v.cat.includes(q) || t('vcat.' + v.cat).toLowerCase().includes(q)));
+        $('#vgrid', pane).innerHTML = list.map((v) => { const on = v.id === curId, fav = S.favs.includes(v.id); return `
+          <div class="vc${on ? ' on' : ''}">
+            <button type="button" class="vpick" data-v="${v.id}" aria-pressed="${on}"><img loading="lazy" decoding="async" alt="" src="${LIB.thumb(v.id)}"><span>${esc(v.name)}</span></button>
+            <button type="button" class="vfav${fav ? ' on' : ''}" data-fav="${v.id}" aria-pressed="${fav}" aria-label="${esc(t('bg.fav'))}" title="${esc(t('bg.fav'))}"><svg><use href="#i-heart"/></svg></button>
+          </div>`; }).join('') || `<p class="empty">${esc(t(vcat === 'fav' && !q ? 'bg.noFav' : 'bg.none'))}</p>`;
+      };
+      draw();
+      $('#vq', pane).oninput = (e) => { vq = e.target.value; draw(); };
+      pane.onclick = (e) => {
+        const c = e.target.closest('[data-vc]'), v = e.target.closest('[data-v]'), f = e.target.closest('[data-fav]');
+        if (c) { vcat = c.dataset.vc; $$('[data-vc]', pane).forEach((x) => { x.classList.toggle('on', x === c); x.setAttribute('aria-pressed', x === c); }); draw(); }
+        else if (f) { const id = f.dataset.fav; S.favs = S.favs.includes(id) ? S.favs.filter((x) => x !== id) : [id, ...S.favs]; save(); draw(); }
+        else if (v) { setVideo(v.dataset.v); draw(); if (!$('.spaceVol', el)) renderPanel(); }
+      };
+    } else if (bgTab === 'scene') {
+      pane.innerHTML = `<div class="sec"><div class="scgrid">${SC.list.map((x) => { const on = S.bg.type === 'scene' && S.bg.id === x.id; return `<button type="button" class="sc${on ? ' on' : ''}" data-sc="${x.id}" aria-pressed="${on}">${thumbs[x.id] ? `<img alt="" src="${thumbs[x.id]}">` : '<canvas></canvas>'}<span>${esc(t('scene.' + x.id))}</span></button>`; }).join('')}</div>
         <p class="hint">${esc(t('bg.sceneHint'))}</p></div>`;
       const todo = $$('.sc', pane).filter((b) => b.querySelector('canvas'));
       const next = () => { const b = todo.shift(); if (!b || !b.isConnected) return; const c = b.querySelector('canvas'); SC.thumb(b.dataset.sc, c); try { thumbs[b.dataset.sc] = c.toDataURL('image/jpeg', 0.82); } catch (e) {} requestAnimationFrame(next); };
       requestAnimationFrame(next);
-      pane.onclick = (e) => { const b = e.target.closest('[data-sc]'); if (!b) return; S.bg = { ...S.bg, type: 'scene', id: b.dataset.sc }; save(); applyBg(); $$('.sc', pane).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); };
+      pane.onclick = (e) => { const b = e.target.closest('[data-sc]'); if (!b) return; const was = S.bg.type; S.bg = { ...S.bg, type: 'scene', id: b.dataset.sc }; save(); applyBg(); if (was === 'yt') renderPanel(); else $$('.sc', pane).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); };
     } else if (bgTab === 'yt') {
       pane.innerHTML = `<div class="sec">
-        <form class="addtask" id="ytForm"><input class="inp" id="ytIn" placeholder="https://www.youtube.com/watch?v=…" value="${esc(S.bg.yt)}" autocomplete="off" aria-label="${esc(t('bg.ytAria'))}"><button class="btn" type="submit">${esc(t('bg.set'))}</button></form>
+        <form class="addtask" id="ytForm"><input class="inp" id="ytIn" placeholder="https://www.youtube.com/watch?v=…" value="${esc(S.bg.lib ? '' : S.bg.yt)}" autocomplete="off" aria-label="${esc(t('bg.ytAria'))}"><button class="btn" type="submit">${esc(t('bg.set'))}</button></form>
         <div class="err" id="ytErr" role="alert"></div>
-        <p class="hint" style="margin-top:2px">${t('bg.ytHintHtml')}</p></div>
-        <div class="sec"><h3>${esc(t('bg.quick'))}</h3><ul class="mlist">${YTBG.map((u, i) => `<li class="mi"><i class="c-youtube"></i><button type="button" class="go" data-yb="${i}">${esc(t('bg.yt' + i))}<small>${esc(t('bg.live'))}</small></button><button class="ib sm" type="button" data-yb="${i}" aria-label="${esc(t('bg.set'))}"><svg><use href="#i-play"/></svg></button></li>`).join('')}</ul></div>`;
-      const setYt = (url) => { if (!MU.youtubeBg(url)) { $('#ytErr').textContent = t('err.ytVideo'); return; } $('#ytErr').textContent = ''; S.bg = { ...S.bg, type: 'yt', yt: url.trim() }; save(); applyBg(); toast(t('t.bgChanged')); };
-      $('#ytForm', pane).onsubmit = (e) => { e.preventDefault(); setYt($('#ytIn').value); };
-      pane.onclick = (e) => { const b = e.target.closest('[data-yb]'); if (b) { const u = YTBG[+b.dataset.yb]; $('#ytIn').value = u; setYt(u); } };
+        <p class="hint" style="margin-top:2px">${t('bg.ytHintHtml')}</p></div>`;
+      $('#ytForm', pane).onsubmit = (e) => {
+        e.preventDefault(); const u = $('#ytIn').value.trim(), id = ytIdOf(u);
+        if (!id) { $('#ytErr').textContent = t('err.ytVideo'); return; }
+        $('#ytErr').textContent = ''; setVideo(id, VID[id] ? null : u); toast(t('t.bgChanged')); renderPanel();
+      };
     } else {
       pane.innerHTML = `<div class="sec">
         <label class="drop" id="drop"><svg><use href="#i-upload"/></svg><span>${esc(t('bg.drop'))}</span><input type="file" id="bgFile" accept="image/*,video/*"></label>
@@ -536,6 +629,178 @@
       };
     }
   }
+
+  // music accounts: YouTube (Google OAuth, read-only), Spotify (PKCE), Yandex (sign-in on Yandex itself)
+  const MA = { yt: null, ytErr: '', ytTok: null, ytExp: 0, sp: null, spErr: '', busy: '' };
+  const accList = (items, prov) => items.length ? `<ul class="mlist acclist">${items.map((x) => `<li class="mi${x.priv ? ' off' : ''}"><i class="c-${prov}"></i>${x.img ? `<img class="mimg" alt="" loading="lazy" src="${esc(x.img)}">` : ''}<button type="button" class="go" ${x.priv ? 'disabled' : `data-acc-url="${esc(x.url)}" data-acc-name="${esc(x.name)}"`}>${esc(x.name)}<small>${esc(x.priv ? t('mus.ytPriv') : (x.count != null ? t('mus.items', { n: x.count }) : ''))}</small></button></li>`).join('')}</ul>` : `<p class="hint" style="margin:4px 0 10px">${esc(t('mus.ytEmpty'))}</p>`;
+  function musicAccounts() {
+    const spState = !SP.configured ? t('mus.spSoon') : SP.connected ? t('mus.spOn') : t('mus.spOff');
+    const spBtns = !SP.configured ? '' : SP.connected
+      ? `<button class="btn ghost sm" type="button" id="spLists"${MA.busy === 'sp' ? ' disabled' : ''}>${esc(t('mus.myLists'))}</button><button class="ib sm" type="button" id="spOut" title="${esc(t('mus.disconnect'))}" aria-label="${esc(t('mus.disconnect'))}"><svg><use href="#i-out"/></svg></button>`
+      : `<button class="btn ghost sm" type="button" id="spIn">${esc(t('mus.connect'))}</button>`;
+    return `<div class="sec"><h3>${esc(t('mus.accounts'))}</h3>
+      <div class="accrow"><i class="c-youtube"></i><div><b>YouTube</b><small>${esc(me ? me.email || t('mus.ytAcc') : t('mus.ytAcc'))}</small></div><button class="btn ghost sm" type="button" id="ytLists"${MA.busy === 'yt' ? ' disabled' : ''}>${esc(MA.busy === 'yt' ? t('acc.loading') : t('mus.myLists'))}</button></div>
+      ${MA.ytErr ? `<div class="err">${esc(MA.ytErr)}</div>` : ''}${MA.yt ? accList(MA.yt, 'youtube') : ''}
+      <div class="accrow"><i class="c-spotify"></i><div><b>Spotify</b><small>${esc(spState)}</small></div>${spBtns}</div>
+      ${MA.spErr ? `<div class="err">${esc(MA.spErr)}</div>` : ''}${MA.sp ? accList(MA.sp, 'spotify') : ''}
+      <div class="accrow"><i class="c-yandex"></i><div><b>Yandex Music</b><small>${esc(t('mus.yaAcc'))}</small></div><a class="btn ghost sm" href="https://passport.yandex.ru/auth?retpath=https%3A%2F%2Fmusic.yandex.ru%2F" target="_blank" rel="noopener"><svg><use href="#i-link"/></svg>${esc(t('mus.yaLogin'))}</a></div>
+    </div>`;
+  }
+  async function ytPlaylists() {
+    if (!window.SokinCloud) { MA.ytErr = t('acc.offline'); return; }
+    if (!MA.ytTok || Date.now() > MA.ytExp) { MA.ytTok = await window.SokinCloud.youtubeToken(); MA.ytExp = Date.now() + 50 * 60000; }
+    const r = await fetch('https://www.googleapis.com/youtube/v3/playlists?part=snippet,status,contentDetails&mine=true&maxResults=50', { headers: { Authorization: 'Bearer ' + MA.ytTok } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const why = j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason; if (r.status === 401) MA.ytTok = null; throw new Error(why === 'youtubeSignupRequired' || why === 'channelNotFound' ? 'nochannel' : 'http'); }
+    MA.yt = (j.items || []).map((x) => ({ name: x.snippet.title, url: 'https://www.youtube.com/playlist?list=' + x.id, count: x.contentDetails ? x.contentDetails.itemCount : null, priv: x.status && x.status.privacyStatus === 'private', img: x.snippet.thumbnails && x.snippet.thumbnails.default ? x.snippet.thumbnails.default.url : '' }));
+  }
+  function wireMusicAccounts(el) {
+    const run = async (k, fn) => { MA.busy = k; renderPanel(); try { await fn(); } finally { MA.busy = ''; if (cur === 'music') renderPanel(); } };
+    const yb = $('#ytLists', el);
+    if (yb) yb.onclick = () => run('yt', async () => {
+      MA.ytErr = '';
+      try { await ytPlaylists(); }
+      catch (e) { const c = e && e.code; if (c === 'auth/popup-closed-by-user' || c === 'auth/cancelled-popup-request') return; MA.ytErr = e && e.message === 'nochannel' ? t('mus.ytNoChannel') : (c ? t('acc.fail', { e: c.replace('auth/', '') }) : t('mus.ytErr')); }
+    });
+    const si = $('#spIn', el); if (si) si.onclick = () => SP.login();
+    const so = $('#spOut', el); if (so) so.onclick = () => { SP.logout(); MA.sp = null; MA.spErr = ''; renderPanel(); toast(t('t.spOut')); };
+    const sl = $('#spLists', el);
+    if (sl) sl.onclick = () => run('sp', async () => {
+      MA.spErr = '';
+      try { MA.sp = (await SP.playlists()).map((x) => ({ name: x.name, url: 'https://open.spotify.com/playlist/' + x.id, count: x.count, img: x.img })); }
+      catch (e) { MA.spErr = e.message === 'forbidden' ? t('mus.spNotAllowed') : t('mus.spErr'); }
+    });
+  }
+
+  // ---------- account & sync (Firebase, optional) ----------
+  const SYNC = ['name', 'lang', 'h24', 'accent', 'dur', 'longEvery', 'autoBreak', 'autoFocus', 'bell', 'bellVol', 'goal', 'dim', 'blur', 'anim', 'showQuote', 'autoHide', 'bg', 'tasks', 'active', 'est', 'notes', 'log', 'done', 'favs'];
+  const DEV = (() => { let d = ''; try { d = localStorage.getItem('sokin:dev') || ''; if (!d) { d = uid() + uid(); localStorage.setItem('sokin:dev', d); } } catch (e) { d = uid(); } return d; })();
+  const hash = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + ':' + str.length; };
+  const rec = { get() { try { return JSON.parse(localStorage.getItem('sokin:sync')) || {}; } catch (e) { return {}; } }, set(v) { try { localStorage.setItem('sokin:sync', JSON.stringify(v)); } catch (e) {} } };
+  let CL = null, syncState = 'off', lastJson = '', clTimer = null;
+  function syncPart() {
+    const o = {}; for (const k of SYNC) o[k] = S[k];
+    if (S.bg.type === 'file') delete o.bg; // the uploaded file stays on this device
+    o.snd = { master: S.snd.master, space: S.snd.space, vols: S.snd.vols };
+    o.music = { saved: S.music.saved };
+    return o;
+  }
+  function applyPart(o) {
+    applying = true;
+    const lang0 = S.lang, bg0 = JSON.stringify(S.bg);
+    const base = clone(syncPart()); if (!base.bg) base.bg = clone(S.bg);
+    merge(base, o);
+    for (const k of SYNC) if (!(k === 'bg' && S.bg.type === 'file')) S[k] = base[k];
+    S.snd.master = base.snd.master; S.snd.space = base.snd.space; S.snd.vols = { ...S.snd.vols, ...base.snd.vols };
+    S.music.saved = base.music.saved;
+    if (!T.running) T.left = Math.min(T.left, durOf(T.mode));
+    saveNow();
+    if (S.lang !== lang0) S.lang = I.set(S.lang);
+    applyStatic(); applyLook();
+    if (JSON.stringify(S.bg) !== bg0) applyBg();
+    AU.setMaster(S.snd.master); for (const id of S.snd.on) AU.setVol(id, S.snd.vols[id]); ytVol();
+    renderClock(); renderTimer(); renderDay(); renderCurTask(); pickQuote();
+    const typing = document.activeElement && document.activeElement.closest && document.activeElement.closest('#dBody input, #dBody textarea');
+    if (cur && !typing) renderPanel();
+    lastJson = JSON.stringify(syncPart());
+    applying = false;
+  }
+  const seeds = () => ['uz', 'ru', 'en'].flatMap((l) => [1, 2, 3].map((i) => { const p = I.lang; I.set(l); const v = t('seed.' + i); I.set(p); return v; }));
+  function unionPart(r) {
+    const l = syncPart(), o = { ...r }, sd = seeds();
+    const by = (a, b, key) => { const m = new Map(); for (const x of a || []) m.set(key(x), x); for (const x of b || []) if (!m.has(key(x))) m.set(key(x), x); return [...m.values()]; };
+    o.tasks = by(r.tasks, l.tasks.filter((x) => !(sd.includes(x.text) && !x.spent && !x.done)), (x) => x.id).sort((a, b) => (a.at || 0) - (b.at || 0));
+    o.log = by(r.log, l.log, (x) => x.at + ':' + x.d).sort((a, b) => (a.at || 0) - (b.at || 0));
+    o.done = by(r.done, l.done, (x) => x.id + ':' + x.at);
+    o.favs = [...new Set([...(r.favs || []), ...l.favs])];
+    o.music = { saved: by(r.music && r.music.saved, l.music.saved, (x) => x.url) };
+    const ln = (l.notes || '').trim(), rn = (r.notes || '').trim();
+    o.notes = !ln ? (r.notes || '') : !rn ? l.notes : rn.includes(ln) ? r.notes : ln.includes(rn) ? l.notes : r.notes + '\n\n———\n\n' + l.notes;
+    if (!o.active || !o.tasks.some((x) => x.id === o.active)) o.active = l.active;
+    return o;
+  }
+  function setSync(st) {
+    syncState = st;
+    const d = $('#syncDot'); d.className = 'dot' + (me ? ' s-' + st : '');
+    const x = $('#syncTxt'); if (x) x.textContent = t('acc.s.' + st);
+  }
+  async function pushNow(force) {
+    clearTimeout(pushT);
+    if (!me || !CL) return;
+    const j = JSON.stringify(syncPart());
+    if (j === lastJson && !force) return;
+    lastJson = j; S.updatedAt = Date.now(); saveNow();
+    setSync('busy');
+    try { await CL.save({ v: 1, at: S.updatedAt, dev: DEV, data: j }); rec.set({ uid: me.uid, at: S.updatedAt, h: hash(j) }); setSync('ok'); }
+    catch (e) { lastJson = ''; setSync('err'); clearTimeout(pushT); pushT = setTimeout(pushNow, 30000); }
+  }
+  async function onUser(u) {
+    const was = me; me = u; renderAcct();
+    if (!u) { setSync('off'); if (cur === 'account' || cur === 'music') renderPanel(); if (was) toast(t('t.signedOut')); return; }
+    setSync('busy');
+    try {
+      const doc = await CL.load();
+      const r = rec.get(), mine = r.uid === u.uid, localJ = JSON.stringify(syncPart());
+      if (!doc || !doc.data) await pushNow(true);
+      else {
+        const remote = JSON.parse(doc.data);
+        const localChanged = !mine || hash(localJ) !== r.h, remoteChanged = !mine || doc.at !== r.at;
+        if (remoteChanged && !localChanged) { applyPart(remote); S.updatedAt = doc.at; saveNow(); rec.set({ uid: u.uid, at: doc.at, h: hash(lastJson) }); }
+        else if (remoteChanged && localChanged) { applyPart(unionPart(remote)); await pushNow(true); }
+        else if (localChanged) await pushNow(true);
+        else lastJson = localJ;
+      }
+      CL.watch((d) => {
+        if (!me || !d || !d.data || d.dev === DEV || d.at === rec.get().at) return;
+        applyPart(JSON.parse(d.data)); S.updatedAt = d.at; saveNow(); rec.set({ uid: me.uid, at: d.at, h: hash(lastJson) }); setSync('ok');
+      });
+      setSync('ok');
+    } catch (e) { setSync('err'); }
+    if (!S.name && u.displayName) { S.name = u.displayName.split(' ')[0].slice(0, 40); save(); renderClock(); }
+    if (!was) toast(t('t.signedIn', { n: (u.displayName || u.email || '').split(' ')[0] }));
+    if (cur === 'account' || cur === 'music') renderPanel();
+  }
+  function renderAcct() {
+    const img = $('#acctImg'), b = $('#btnAcct');
+    const pic = !!(me && me.photoURL);
+    if (pic) { img.onerror = () => { img.hidden = true; b.querySelector('svg').style.display = ''; }; img.src = me.photoURL; }
+    else img.removeAttribute('src');
+    img.hidden = !pic; b.querySelector('svg').style.display = pic ? 'none' : '';
+    b.classList.toggle('in', !!me);
+  }
+  function initCloud() {
+    if (CL || !window.SokinCloud) return;
+    clearTimeout(clTimer); CL = window.SokinCloud; CL.onUser(onUser);
+    if (cur === 'account') renderPanel();
+  }
+  function panelAccount(el) {
+    if (!CL) { el.innerHTML = `<p class="hint">${esc(t(clTimer === 'x' ? 'acc.offline' : 'acc.loading'))}</p>`; return; }
+    if (!me) {
+      el.innerHTML = `<div class="sec acchero">
+        <svg class="big"><use href="#i-cloud"/></svg>
+        <h3>${esc(t('acc.title'))}</h3><p>${esc(t('acc.why'))}</p>
+        <button class="btn gbtn" type="button" id="gIn"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>${esc(t('acc.google'))}</button>
+        <div class="err" id="accErr" role="alert"></div>
+        <p class="hint">${esc(t('acc.privacy'))}</p></div>`;
+      $('#gIn', el).onclick = async () => {
+        try { await CL.signIn(); }
+        catch (e) { const c = (e && e.code) || ''; if (c === 'auth/popup-closed-by-user' || c === 'auth/cancelled-popup-request') return; const x = $('#accErr'); if (x) x.textContent = t('acc.fail', { e: c.replace('auth/', '') || 'error' }); }
+      };
+      return;
+    }
+    el.innerHTML = `
+      <div class="sec"><div class="me">${me.photoURL ? `<img alt="" referrerpolicy="no-referrer" src="${esc(me.photoURL)}">` : '<svg><use href="#i-user"/></svg>'}<div><b>${esc(me.displayName || '')}</b><span>${esc(me.email || '')}</span></div></div></div>
+      <div class="sec"><h3>${esc(t('acc.sync'))}</h3>
+        <div class="row sp"><span class="lbl"><i class="sdot s-${syncState}"></i><span id="syncTxt">${esc(t('acc.s.' + syncState))}</span></span><button class="btn ghost" type="button" id="syncNow"><svg><use href="#i-cloud"/></svg>${esc(t('acc.syncNow'))}</button></div>
+        <p class="hint">${esc(t('acc.syncHint'))}</p></div>
+      <div class="sec"><h3>${esc(t('acc.music'))}</h3><p class="hint" style="margin-top:0">${esc(t('acc.musicHint'))}</p><button class="btn ghost" type="button" id="toMusic"><svg><use href="#i-music"/></svg>${esc(t('acc.openMusic'))}</button></div>
+      <div class="sec"><button class="btn danger" type="button" id="gOut"><svg><use href="#i-out"/></svg>${esc(t('acc.out'))}</button><p class="hint">${esc(t('acc.outHint'))}</p></div>`;
+    $('#syncNow', el).onclick = async () => { await pushNow(true); if (syncState === 'ok') toast(t('t.synced')); };
+    $('#toMusic', el).onclick = () => openPanel('music');
+    $('#gOut', el).onclick = async () => { await pushNow(); CL.signOut(); MA.yt = null; MA.ytTok = null; };
+  }
+  addEventListener('sokin:cloud', initCloud);
+  clTimer = setTimeout(() => { if (!CL) { clTimer = 'x'; if (cur === 'account') renderPanel(); } }, 12000);
 
   // stats
   function panelStats(el) {
@@ -688,6 +953,7 @@
   $('#quote').onclick = () => pickQuote(true);
   $$('.dock button').forEach((b) => b.onclick = () => openPanel(b.dataset.panel));
   $('#btnSettings').onclick = () => openPanel('settings');
+  $('#btnAcct').onclick = () => openPanel('account');
   $('#btnLang').onclick = cycleLang;
   $('#btnZen').onclick = () => zen();
   $('#zenExit').onclick = () => zen(false);
@@ -727,6 +993,7 @@
     removeEventListener('pointerdown', resumeSnd, true); removeEventListener('keydown', resumeSnd, true);
     AU.unlock(); AU.setMaster(S.snd.master);
     for (const id of S.snd.on) AU.on(id, S.snd.vols[id]);
+    ytVol(true);
   };
   addEventListener('pointerdown', resumeSnd, true); addEventListener('keydown', resumeSnd, true);
 
@@ -739,8 +1006,10 @@
   armEnd();
   renderClock(); renderTimer(); renderDay(); renderCurTask(); pickQuote(); mountPlayer(); syncSoundDot();
   setInterval(tick, 250);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); renderClock(); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); renderClock(); AU.resumeAll(); } else if (me) pushNow(); });
   if (S.snd.on.length) setTimeout(() => toast(t('t.soundsResume')), 800);
+  initCloud();
+  if (SP.configured) SP.handleRedirect().then((r) => { if (r === 'ok') { toast(t('t.spOk')); openPanel('music'); } else if (r === 'denied') toast(t('t.spFail')); }, () => toast(t('t.spFail')));
   poke();
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !/^(localhost|127\.)/.test(location.hostname)) {
