@@ -249,7 +249,7 @@
   }
   function notify(title, body) {
     if (!S.notify || !('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
-    try { new Notification(title, { body, icon: 'icons/icon.svg', silent: true }); } catch (e) {}
+    try { new Notification(title, { body, icon: 'icons/icon-192.png', silent: true }); } catch (e) {}
   }
   function renderTimer() {
     const l = leftNow(), full = durOf(T.mode);
