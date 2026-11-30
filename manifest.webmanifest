@@ -1,0 +1,15 @@
+{
+  "name": "Sokin — fokus makon",
+  "short_name": "Sokin",
+  "description": "Tekin fokus makon: Pomodoro taymer, vazifalar, ambient ovozlar, Spotify / Yandex Musiqa / YouTube.",
+  "lang": "uz",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#07080c",
+  "theme_color": "#0b0d14",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
