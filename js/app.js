@@ -193,7 +193,7 @@
       playerVars: { autoplay: 1, mute: 1, controls: 0, loop: 1, playlist: id, playsinline: 1, rel: 0, iv_load_policy: 3, disablekb: 1, fs: 0, cc_load_policy: 0, origin: location.origin },
       events: {
         onReady: (e) => { if (ytCur !== id) return; const f = e.target.getIframe && e.target.getIframe(); if (f) { f.tabIndex = -1; f.title = 'YouTube'; } e.target.mute(); e.target.playVideo(); ytVol(); },
-        onStateChange: (e) => { if (ytCur !== id) return; if (e.data === 1) bgYt.classList.add('on'); if (e.data === 0) e.target.playVideo(); },
+        onStateChange: (e) => { if (ytCur !== id) return; if (e.data === 1 && !bgYt.classList.contains('on')) setTimeout(() => { if (ytCur === id) bgYt.classList.add('on'); }, 2600); if (e.data === 0) e.target.playVideo(); },
         onError: () => { if (ytCur === id) ytFail(); }
       }
     });
